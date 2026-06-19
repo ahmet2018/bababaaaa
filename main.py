@@ -5,9 +5,8 @@ from bs4 import BeautifulSoup
 import os
 from flask import Flask
 from threading import Thread
-import time
 
-# --- WEB SUNUCUSU (KEEP-ALIVE İÇİN) ---
+# --- WEB SUNUCUSU ---
 app = Flask('')
 
 @app.route('/')
@@ -33,20 +32,15 @@ def query_user(username):
     url = f"https://ratecheats.org/api/api?username={username}"
     try:
         headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-            'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7'
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36'
         }
-        # Timeout'u biraz artırdık ve doğrulamayı kapattık (SSL hataları için)
-        response = requests.get(url, headers=headers, timeout=15, verify=True)
+        response = requests.get(url, headers=headers, timeout=15)
         
         if response.status_code != 200:
-            print(f"API Hatası: Status Code {response.status_code}")
             return None
         
         soup = BeautifulSoup(response.text, 'html.parser')
         
-        # Bulunamadı kontrolü
         if "bulunamadı" in response.text.lower() or soup.find('div', class_='not-found'):
             return "NOT_FOUND"
             
@@ -73,19 +67,18 @@ def query_user(username):
                 elif 'E-Posta' in etiket:
                     data['email'] = deger
                 
-        # Alt hesaplar (Discord karakter sınırına takılmamak için limit ekledik)
+        # Alt hesaplar (Sınırsız)
         alt_hesaplar = []
         alt_liste = soup.find('div', class_='alt-hesap-liste')
         if alt_liste:
             items = alt_liste.find_all('div', class_='alt-item')
-            for item in items[:15]: # Maksimum 15 alt hesap göster
+            for item in items:
                 u_tag = item.find('span', class_='alt-user')
                 e_tag = item.find('span', class_='alt-email')
                 if u_tag and e_tag:
-                    alt_hesaplar.append({'user': u_tag.text.strip(), 'email': e_tag.text.strip()})
+                    alt_hesaplar.append(f"👤 {u_tag.text.strip()} - 📧 {e_tag.text.strip()}")
         
         data['alt_accounts'] = alt_hesaplar
-        data['total_alt'] = len(soup.find_all('div', class_='alt-item')) if alt_liste else 0
         return data
         
     except Exception as e:
@@ -105,56 +98,62 @@ async def sorgu(ctx, username: str = None):
 
     msg = await ctx.send(f"🔍 `{username}` sorgulanıyor...")
     
-    try:
-        result = query_user(username)
-        
-        if result == "NOT_FOUND":
-            await msg.edit(content=f"❌ `{username}` veri tabanında bulunamadı.")
-            return
-        elif result == "ERROR" or result is None:
-            await msg.edit(content=f"⚠️ `{username}` sorgulanırken bir hata oluştu veya API yanıt vermedi.")
-            return
+    result = query_user(username)
+    
+    if result == "NOT_FOUND":
+        await msg.edit(content=f"❌ `{username}` veri tabanında bulunamadı.")
+        return
+    elif result == "ERROR" or result is None:
+        await msg.edit(content=f"⚠️ `{username}` sorgulanırken bir hata oluştu.")
+        return
 
-        embed = discord.Embed(
-            title=f"👤 Kullanıcı Bilgileri: {result['username']}",
-            color=discord.Color.blue(),
-            description="Advanced Threat Intelligence"
-        )
+    # Ana Bilgiler Embed'i
+    embed = discord.Embed(
+        title=f"👤 Kullanıcı: {result['username']}",
+        color=discord.Color.blue(),
+        description="Advanced Threat Intelligence"
+    )
+    
+    if result.get('avatar_url'):
+        embed.set_thumbnail(url=result['avatar_url'])
         
-        if result.get('avatar_url'):
-            embed.set_thumbnail(url=result['avatar_url'])
-            
-        embed.add_field(name="🔑 Şifre", value=f"`{result.get('password', 'N/A')}`", inline=False)
-        embed.add_field(name="📧 E-Posta", value=f"`{result.get('email', 'N/A')}`", inline=False)
+    embed.add_field(name="🔑 Şifre", value=f"`{result.get('password', 'N/A')}`", inline=False)
+    embed.add_field(name="📧 E-Posta", value=f"`{result.get('email', 'N/A')}`", inline=False)
+    
+    try:
+        # Önce ana bilgileri gönder
+        await ctx.author.send(embed=embed)
         
+        # Alt hesaplar varsa onları parça parça gönder
         if result.get('alt_accounts'):
-            alt_text = ""
-            for acc in result['alt_accounts']:
-                alt_text += f"👤 {acc['user']} - 📧 {acc['email']}\n"
+            alt_list = result['alt_accounts']
+            total = len(alt_list)
             
-            field_name = f"👥 Bağlantılı Alt Hesaplar ({result['total_alt']})"
-            if result['total_alt'] > 15:
-                alt_text += f"*...ve {result['total_alt'] - 15} tane daha.*"
-            
-            embed.add_field(name=field_name, value=alt_text[:1024], inline=False)
+            # Alt hesapları 10'arlı gruplara bölerek gönder (Mesaj sınırına takılmamak için)
+            chunk_size = 15
+            for i in range(0, total, chunk_size):
+                chunk = alt_list[i:i + chunk_size]
+                chunk_text = "\n".join(chunk)
+                
+                alt_embed = discord.Embed(
+                    title=f"👥 Bağlantılı Alt Hesaplar ({total})",
+                    description=chunk_text,
+                    color=discord.Color.blue()
+                )
+                if i == 0:
+                    alt_embed.set_footer(text="sanal mafyalara başarılar.")
+                
+                await ctx.author.send(embed=alt_embed)
         
-        embed.set_footer(text="sanal mafyalara başarılar.")
+        await msg.edit(content=f"✅ `{username}` sonucu DM kutuna gönderildi!")
         
-        try:
-            # Sonucu DM olarak gönder
-            await ctx.author.send(embed=embed)
-            await msg.edit(content=f"✅ `{username}` sonucu DM kutuna gönderildi!")
-        except discord.Forbidden:
-            # Eğer kullanıcının DM'leri kapalıysa kanala uyarı ver
-            await msg.edit(content=f"⚠️ `{username}` sonucunu gönderemedim. Lütfen DM kutunu aç ve tekrar dene.")
-        
+    except discord.Forbidden:
+        await msg.edit(content=f"⚠️ `{username}` sonucunu gönderemedim. Lütfen DM kutunu aç!")
     except Exception as e:
-        print(f"Komut Hatası: {e}")
-        await msg.edit(content="💥 Beklenmedik bir hata oluştu.")
+        print(f"Hata: {e}")
+        await msg.edit(content="💥 Bir hata oluştu.")
 
 if __name__ == "__main__":
     keep_alive()
     if TOKEN:
         bot.run(TOKEN)
-    else:
-        print("HATA: TOKEN bulunamadı!")
