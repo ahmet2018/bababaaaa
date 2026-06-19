@@ -139,7 +139,14 @@ async def sorgu(ctx, username: str = None):
             embed.add_field(name=field_name, value=alt_text[:1024], inline=False)
         
         embed.set_footer(text="sanal mafyalara başarılar.")
-        await msg.edit(content=None, embed=embed)
+        
+        try:
+            # Sonucu DM olarak gönder
+            await ctx.author.send(embed=embed)
+            await msg.edit(content=f"✅ `{username}` sonucu DM kutuna gönderildi!")
+        except discord.Forbidden:
+            # Eğer kullanıcının DM'leri kapalıysa kanala uyarı ver
+            await msg.edit(content=f"⚠️ `{username}` sonucunu gönderemedim. Lütfen DM kutunu aç ve tekrar dene.")
         
     except Exception as e:
         print(f"Komut Hatası: {e}")
